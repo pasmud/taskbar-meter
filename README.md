@@ -4,9 +4,18 @@ A lightweight Windows 11 taskbar monitor written in **C++17**. Its simple, two-r
 
 ![Taskbar Meter showing live percentages and changing download and upload speeds](docs/live.gif)
 
-**[Download TaskbarMeter.exe for Windows x64](https://github.com/pasmud/taskbar-meter/releases/latest/download/TaskbarMeter.exe)** · [Releases](https://github.com/pasmud/taskbar-meter/releases)
+## Download for Windows 11 x64
 
-Save the standalone executable somewhere permanent and open it. Drag the strip along your primary taskbar to position it. Right-click for **Start at sign-in**, placement options or **Exit**.
+**No Visual Studio, extra runtime, administrator access or internet connection is required after download.** Choose one file.
+
+| Download | How to use it |
+| --- | --- |
+| **[TaskbarMeterSetup.exe](https://github.com/pasmud/taskbar-meter/releases/latest/download/TaskbarMeterSetup.exe)** | Run setup to install for your Windows account. It adds a Start menu shortcut and an entry in Installed apps. |
+| [TaskbarMeter.exe](https://github.com/pasmud/taskbar-meter/releases/latest/download/TaskbarMeter.exe) | Portable version. Save it somewhere permanent and double-click it. |
+
+Both downloads contain the same widget. The files are unsigned. [Release notes and SHA-256 checksums](https://github.com/pasmud/taskbar-meter/releases/latest)
+
+Drag the strip along your primary taskbar to position it. Right-click for **Start at sign-in**, placement options or **Exit**. If you are updating an existing installation, exit the running meter before setup.
 
 ## Hover for the last minute
 
@@ -31,9 +40,18 @@ The strip measures **276 × 40 pixels** at 100% display scaling. It uses native 
 
 In a 60-second Windows 11 test with the strip visible and the hover card closed, the widget averaged **0.034% of total CPU** across 12 logical processors and **15.3 MiB of working memory**. The x64 executable was **181 KiB**. Results vary by machine and workload.
 
-## Build and test
+## Remove
 
-Install the Visual Studio C++ x64 build tools and a Windows SDK. From the repository root, run these commands in PowerShell.
+Right-click the strip and choose **Exit**. For the setup version, open **Settings → Apps → Installed apps → Taskbar Meter → Uninstall**.
+
+For the portable version, turn off **Start at sign-in** before exiting if you enabled it, then delete the executable.
+
+## For developers
+
+<details>
+<summary>Build, test and package from source</summary>
+
+To compile the app, install the Visual Studio C++ x64 build tools and a Windows SDK. From the repository root, run these commands in PowerShell.
 
 ```powershell
 .\build.ps1 -Test
@@ -42,6 +60,12 @@ Install the Visual Studio C++ x64 build tools and a Windows SDK. From the reposi
 
 Omit `-Test` to build only the executable. The tests check network rates, adapter changes, missing data and the rolling time window. They also render sample images in `build\`.
 
-## Remove
+To package the offline installer, first build the app, then run the following with [NSIS 3.11](https://nsis.sourceforge.io/Download) or later on your PATH.
 
-Right-click the strip, turn off **Start at sign-in** if enabled, then choose **Exit** and delete the executable. The optional launch entry and saved position are per-user settings.
+```powershell
+makensis.exe TaskbarMeter.nsi
+```
+
+This bundles the compiled app inside `build\TaskbarMeterSetup.exe` and creates a per-user uninstaller.
+
+</details>
