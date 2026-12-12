@@ -9,6 +9,7 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include "Metrics.h"
+#include "Fullscreen.h"
 #pragma comment(lib, "iphlpapi.lib")
 #include <windowsx.h>
 #include <wtsapi32.h>
@@ -340,7 +341,21 @@ struct Panel {
     void paint(HDC dst){if(mem)BitBlt(dst,0,0,width,height,mem,0,0,SRCCOPY);}
 } panel;
 
+bool locked=false, dragging=false, menuOpen=false, paused=true;
+HWND summaryWindow=nullptr;
+DisplayEvents displayEvents;
+void stopTracking(HWND wnd);
+
+void lowerAndHide(HWND window) {
+    if(!window)return;
+    SetWindowPos(window,HWND_BOTTOM,0,0,0,0,SWP_HIDEWINDOW|SWP_NOACTIVATE|
+        SWP_NOSIZE|SWP_NOMOVE|SWP_NOOWNERZORDER);
+}
+
 struct Placement {
+    FullscreenGuard fullscreen;
+    HMONITOR monitor=nullptr;
+    RECT screen{};
     HWND tray=nullptr;
     RECT bar{}, area{};
     int x=0,y=0,w=0,h=0,left=0,right=0;
@@ -360,7 +375,9 @@ struct Placement {
         dpi=GetDpiForWindow(tray); if(!dpi)dpi=96;
         auto px=[&](int n){return scale(n,dpi);};
         MONITORINFO mi{};mi.cbSize=sizeof(mi);
-        if(!GetMonitorInfoW(MonitorFromWindow(tray,MONITOR_DEFAULTTOPRIMARY),&mi))return false;
+        monitor=MonitorFromWindow(tray,MONITOR_DEFAULTTOPRIMARY);
+        if(!GetMonitorInfoW(monitor,&mi))return false;
+        screen=mi.rcMonitor;
         if(!IntersectRect(&area,&bar,&mi.rcMonitor))return false;
         if(area.bottom-area.top<px(26) || area.right-area.left<px(320))return false;
         RECT notify={};
@@ -375,11 +392,23 @@ struct Placement {
         y=area.top+(int(area.bottom-area.top)-h)/2;
         return true;
     }
-    void place(HWND wnd,bool force){
-        if(!geometry()){
-            if(visible){ ShowWindow(wnd,SW_HIDE);visible=false; }
+    void conceal(HWND wnd){
+        if(!visible && !IsWindowVisible(wnd))return;
+        visible=false;
+        if(menuOpen)EndMenu();
+        if(GetCapture()==wnd)ReleaseCapture();
+        dragging=false;
+        stopTracking(wnd);
+        lowerAndHide(summaryWindow);
+        lowerAndHide(wnd);
+    }
+    void place(HWND wnd,bool force,HWND foreground=GetForegroundWindow()){
+        if(paused || !geometry() || fullscreen.blocked(foreground,monitor,screen)){
+            conceal(wnd);
             return;
         }
+        if(dragging || menuOpen)return;
+        force=force || !visible;
         bool resized=w!=panel.width||h!=panel.height||dpi!=panel.dpi;
         if(resized){
             panel.resize(w,h,dpi);
@@ -398,11 +427,9 @@ struct Placement {
         if(force||resized) {panel.draw(sampler.values,rates);InvalidateRect(wnd,nullptr,FALSE);}
     }
 } placement;
-bool locked=false, dragging=false, menuOpen=false;
 int grip=0;
 UINT taskbarCreated=0;
 constexpr wchar_t kCard[] = L"TaskbarMeter_Summary_2D7F6AF1";
-HWND summaryWindow=nullptr;
 Panel card;
 bool tracking=false;
 
@@ -420,9 +447,13 @@ void hideSummary(){
     if(summaryWindow && IsWindowVisible(summaryWindow))ShowWindow(summaryWindow,SW_HIDE);
 }
 void showSummary(HWND wnd){
-    if(locked||dragging||menuOpen||!IsWindowVisible(wnd))return;
+    if(paused||dragging||menuOpen||!placement.visible||!IsWindowVisible(wnd))return;
+    if(placement.fullscreen.blocked(GetForegroundWindow(),placement.monitor,placement.screen)){
+        placement.conceal(wnd);
+        return;
+    }
     if(!summaryWindow){
-        summaryWindow=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT,
+        summaryWindow=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT,
             kCard,L"Taskbar Meter | Last minute",WS_POPUP,0,0,0,0,wnd,nullptr,GetModuleHandleW(nullptr),nullptr);
         if(!summaryWindow)return;
     }
@@ -464,8 +495,7 @@ void refresh(HWND wnd) {
     title+=L"  Down "+rateText(rates.down)+L"  Up "+rateText(rates.up);
     replace(title.begin(),title.end(),L'\u2013',L'-');
     SetWindowTextW(wnd,title.c_str());
-    panel.draw(sampler.values,rates);
-    InvalidateRect(wnd,nullptr,FALSE);
+    if(placement.visible){panel.draw(sampler.values,rates);InvalidateRect(wnd,nullptr,FALSE);}
 }
 void position(HWND wnd,int p){
     placement.pos=p;
@@ -473,6 +503,7 @@ void position(HWND wnd,int p){
     placement.place(wnd,true);
 }
 void popup(HWND wnd,POINT pt){
+    if(!placement.visible || paused || placement.fullscreen.blocked(GetForegroundWindow(),placement.monitor,placement.screen))return;
     HMENU menu=CreatePopupMenu();
     if(!menu)return;
     menuOpen=true;
@@ -500,10 +531,13 @@ void popup(HWND wnd,POINT pt){
     }
 }
 void pauseMeter(HWND wnd){
-    stopTracking(wnd);KillTimer(wnd,kTick);sampler.close();ShowWindow(wnd,SW_HIDE);placement.visible=false;
+    paused=true;displayEvents.stop();KillTimer(wnd,kTick);
+    placement.conceal(wnd);sampler.close();
 }
 void resumeMeter(HWND wnd){
     if(locked)return;
+    if(paused)displayEvents.start(wnd);
+    paused=false;
     sampler.prime();
     const Tick now=GetTickCount64();
     history.reset(now);traffic=Traffic{};rates=sampleNetwork(now);
@@ -512,19 +546,25 @@ void resumeMeter(HWND wnd){
 }
 LRESULT CALLBACK procedure(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
     if(taskbarCreated!=0 && msg==taskbarCreated){
-        if(!locked){placement.prefs();placement.place(wnd,true);}
+        if(!paused){placement.prefs();placement.place(wnd,true);}
         return 0;
     }
     switch(msg){
+    case DisplayEvents::check:
+        if(!paused){
+            displayEvents.dispatch();
+            placement.place(wnd,false);
+        }
+        return 0;
     case WM_TIMER:
-        if(wp==kTick && !locked){
+        if(wp==kTick && !paused){
+            placement.place(wnd,false);
             const auto prev=sampler.values;
             const auto oldRates=rates;
             sampler.update();
             auto now=GetTickCount64();
             rates=sampleNetwork(now);
             history.push(now,sampler.values,rates);
-            if(!dragging && !menuOpen)placement.place(wnd,false);
             if(prev!=sampler.values || rates!=oldRates)refresh(wnd);
             if(summaryWindow && IsWindowVisible(summaryWindow)){
                 POINT pt{};GetCursorPos(&pt);
@@ -545,21 +585,23 @@ LRESULT CALLBACK procedure(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(wp==PBT_APMRESUMEAUTOMATIC)resumeMeter(wnd);
         return TRUE;
     case WM_SYSCOLORCHANGE:case WM_DISPLAYCHANGE:case WM_SETTINGCHANGE:case WM_THEMECHANGED:
-        if(!locked && !dragging){placement.prefs();placement.place(wnd,true);}
+        if(!paused){placement.prefs();placement.place(wnd,true);}
         return 0;
     case WM_DPICHANGED: return 0; // Follow the taskbar monitor on the next timer tick.
     case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
     case WM_LBUTTONDOWN:
+        if(!placement.visible)return 0;
         stopTracking(wnd);
         grip=GET_X_LPARAM(lp);dragging=true;SetCapture(wnd);return 0;
     case WM_MOUSEHOVER:showSummary(wnd);return 0;
     case WM_MOUSELEAVE:tracking=false;hideSummary();return 0;
     case WM_MOUSEMOVE:
+        if(!placement.visible)return 0;
         if(!dragging && !menuOpen)startTracking(wnd);
         if(dragging && GetCapture()==wnd){
             POINT cursor{};GetCursorPos(&cursor);
             int nx=clamp(int(cursor.x)-grip,placement.left,placement.right);
-            SetWindowPos(wnd,HWND_TOPMOST,nx,placement.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+            SetWindowPos(wnd,nullptr,nx,placement.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
         }
         return 0;
     case WM_LBUTTONUP:
@@ -576,7 +618,7 @@ LRESULT CALLBACK procedure(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
         PAINTSTRUCT ps{};HDC dc=BeginPaint(wnd,&ps);panel.paint(dc);EndPaint(wnd,&ps);return 0;}
     case WM_PRINTCLIENT:panel.paint((HDC)wp);return 0;
     case WM_DESTROY:
-        KillTimer(wnd,kTick);WTSUnRegisterSessionNotification(wnd);PostQuitMessage(0);return 0;
+        displayEvents.stop();KillTimer(wnd,kTick);WTSUnRegisterSessionNotification(wnd);PostQuitMessage(0);return 0;
     }
     return DefWindowProcW(wnd,msg,wp,lp);
 }
@@ -617,7 +659,7 @@ int WINAPI wWinMain(HINSTANCE hi,HINSTANCE,LPWSTR args,int) {
     wc.lpfnWndProc=cardProcedure;wc.lpszClassName=kCard;
     if(!RegisterClassW(&wc))return 2;
     taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
-    HWND wnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST,kClass,kName,
+    HWND wnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,kClass,kName,
         WS_POPUP,0,0,0,0,nullptr,nullptr,hi,nullptr);
     if(!wnd)return 3;
     WTSRegisterSessionNotification(wnd,NOTIFY_FOR_THIS_SESSION);

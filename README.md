@@ -17,6 +17,12 @@ Both downloads contain the same widget. The files are unsigned. [Release notes a
 
 Drag the strip along your primary taskbar to position it. Right-click for **Start at sign-in**, placement options or **Exit**. If you are updating an existing installation, exit the running meter before setup.
 
+## Full-screen games and video
+
+The strip and hover card hide when a full-screen window covers the primary display, including borderless games and full-screen video. The meter returns without taking focus when you leave full screen. It keeps sampling in the background so you can check the last minute when you switch back.
+
+Maximizing an ordinary window leaves the meter visible. A full-screen app on a second display also leaves the primary taskbar available.
+
 ## Hover for the last minute
 
 Hold the pointer over the strip to see a moving 60-second history with averages, peaks and trend lines. The card updates while you hover. During the first minute it shows the time collected so far.
@@ -38,7 +44,7 @@ A dash means a reading is warming up or unavailable. Letters on the same physica
 
 The strip measures **276 × 40 pixels** at 100% display scaling. It uses native Win32, GDI and local Windows counters. There is no background service, embedded browser or telemetry.
 
-In a 60-second Windows 11 test with the strip visible and the hover card closed, the widget averaged **0.034% of total CPU** across 12 logical processors and **15.3 MiB of working memory**. The x64 executable was **181 KiB**. Results vary by machine and workload.
+In a 60-second Windows 11 test with the strip visible and the hover card closed, version 1.0.2 averaged **0.082% of total CPU** across 12 logical processors and **16.7 MiB of working memory**. The x64 executable was **184.5 KiB**. Results vary by machine and workload.
 
 ## Remove
 
@@ -58,7 +64,7 @@ To compile the app, install the Visual Studio C++ x64 build tools and a Windows 
 .\build\TaskbarMeter.exe
 ```
 
-Omit `-Test` to build only the executable. The tests check network rates, adapter changes, missing data and the rolling time window. They also render sample images in `build\`.
+Omit `-Test` to build only the executable. The tests check network rates, adapter changes, missing data and the rolling time window. With a visible taskbar, they also verify full-screen behavior using transparent windows that take no input. Sample images are written to `build\`.
 
 To package the offline installer, first build the app, then run the following with [NSIS 3.11](https://nsis.sourceforge.io/Download) or later on your PATH.
 

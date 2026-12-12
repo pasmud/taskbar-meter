@@ -6,7 +6,7 @@ ManifestDPIAware true
 !include "MUI2.nsh"
 !include "x64.nsh"
 
-!define VERSION "1.0.1"
+!define VERSION "1.0.2"
 !ifdef SMOKE_TEST
     !define APP "Taskbar Meter Packaging Test"
     !define ID "TaskbarMeterPackagingTest"

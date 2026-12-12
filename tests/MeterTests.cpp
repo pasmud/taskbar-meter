@@ -16,6 +16,7 @@ using std::max;
 #include <gdiplus.h>
 #pragma warning(pop)
 #include <cassert>
+#include <crtdbg.h>
 #pragma comment(lib, "gdiplus.lib")
 #include "../TaskbarMeter.cpp"
 
@@ -57,7 +58,93 @@ void testCounters(){
     puts("PASS: traffic deltas, adapter changes, units, missing data, weighted window, expiry and reset");
 }
 
+// These transparent fixtures never activate or take input. Give place() the
+// candidate window explicitly so the test doesn't move focus on the desktop.
+HWND fixture(const RECT &r) {
+    auto window=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,
+        L"STATIC",L"",WS_POPUP,r.left,r.top,r.right-r.left,r.bottom-r.top,
+        nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    assert(window);
+    assert(SetLayeredWindowAttributes(window,0,0,LWA_ALPHA));
+    ShowWindow(window,SW_SHOWNOACTIVATE);
+    return window;
+}
+
+BOOL CALLBACK otherDisplay(HMONITOR monitor,HDC,LPRECT rect,LPARAM result){
+    if(monitor==placement.monitor)return TRUE;
+    *reinterpret_cast<RECT*>(result)=*rect;
+    return FALSE;
+}
+
+void testFullscreen(){
+    RECT primary={0,0,1920,1080};
+    assert(coversScreen(primary,primary));
+    assert(coversScreen({1,0,1919,1079},primary));
+    assert(coversScreen({-1920,0,1920,1080},primary));
+    assert(!coversScreen({-8,-8,1928,1040},primary));
+    assert(!coversScreen({-1920,0,0,1080},primary));
+    assert(coversScreen({-1920,0,0,1080},{-1920,0,0,1080}));
+    assert(!coversDisplay(GetDesktopWindow(),primary));
+    if(!placement.geometry()){
+        puts("SKIP: visible Windows taskbar unavailable, geometry tests passed");
+        return;
+    }
+
+    paused=false;
+    const RECT screen=placement.screen;
+    RECT normal=screen;normal.bottom-=80;
+    HWND app=fixture(normal), strip=fixture({0,0,1,1});
+    const auto topmost=[](HWND w) {return (GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;};
+    placement.place(strip,true,app);
+    assert(IsWindowVisible(strip) && placement.visible && topmost(strip));
+    summaryWindow=fixture({0,0,10,10});
+    SetWindowPos(summaryWindow,HWND_TOPMOST,0,0,0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOMOVE);
+    SetWindowPos(app,nullptr,screen.left,screen.top,screen.right-screen.left,screen.bottom-screen.top,
+                 SWP_NOACTIVATE|SWP_NOZORDER);
+    assert(coversDisplay(app,screen));
+    placement.place(strip,false,app);
+    assert(!IsWindowVisible(strip) && !topmost(strip));
+    assert(!IsWindowVisible(summaryWindow) && !topmost(summaryWindow));
+    placement.place(strip,true,app);
+    assert(!IsWindowVisible(strip));
+    placement.place(strip,false,nullptr);
+    assert(!IsWindowVisible(strip));
+
+    RECT other{};
+    EnumDisplayMonitors(nullptr,nullptr,otherDisplay,reinterpret_cast<LPARAM>(&other));
+    HWND secondary=nullptr;
+    if(!IsRectEmpty(&other)){
+        secondary=fixture(other);
+        placement.place(strip,false,secondary);
+        assert(!IsWindowVisible(strip));
+    }
+    ShowWindow(app,SW_HIDE);
+    assert(!coversDisplay(app,screen));
+    placement.place(strip,false,secondary);
+    assert(IsWindowVisible(strip) && placement.visible && topmost(strip));
+    if(secondary){
+        assert(!coversDisplay(secondary,screen));
+        DestroyWindow(secondary);
+        puts("PASS: fullscreen on a second display leaves the primary meter available");
+    }
+    ShowWindow(app,SW_SHOWNOACTIVATE);
+    placement.place(strip,true,app);
+    assert(!IsWindowVisible(strip));
+    SetWindowPos(app,nullptr,normal.left,normal.top,normal.right-normal.left,normal.bottom-normal.top,
+                 SWP_NOACTIVATE|SWP_NOZORDER);
+    placement.place(strip,false,app);
+    assert(IsWindowVisible(strip) && !IsWindowVisible(summaryWindow));
+    paused=true;
+    placement.conceal(strip);
+    DestroyWindow(summaryWindow);summaryWindow=nullptr;
+    DestroyWindow(strip);DestroyWindow(app);
+    puts("PASS: borderless fullscreen, transient focus, forced layout, hover dismissal, hide and restore");
+}
+
 int main(){
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    _set_error_mode(_OUT_TO_STDERR);
+    testFullscreen();
     testCounters();
     Gdiplus::GdiplusStartupInput init;
     ULONG_PTR key;
